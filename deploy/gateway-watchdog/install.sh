@@ -24,39 +24,29 @@ elif [[ -x ${repository_root}/venv/bin/python ]]; then
 else
     python=${repository_root}/.venv/bin/python
 fi
+compose_directory=${IBKR_COMPOSE_DIRECTORY:-/home/${watchdog_user}/ibkr-stack}
+compose_service=${IBKR_COMPOSE_SERVICE:-ib-gateway}
 docker=${IBKR_DOCKER:-/usr/bin/docker}
 
-for required in \
-    "${python}" \
-    "${docker}" \
-    "${repository_root}/scripts/gateway_watchdog.py" \
-    "${repository_root}/scripts/gateway_readiness.py" \
-    "${repository_root}/scripts/watchdog_email.py"; do
+if [[ -n ${IBKR_COMPOSE_FILE:-} ]]; then
+    compose_file=${IBKR_COMPOSE_FILE}
+elif [[ -f ${compose_directory}/compose.yml ]]; then
+    compose_file=${compose_directory}/compose.yml
+elif [[ -f ${compose_directory}/compose.yaml ]]; then
+    compose_file=${compose_directory}/compose.yaml
+elif [[ -f ${compose_directory}/docker-compose.yml ]]; then
+    compose_file=${compose_directory}/docker-compose.yml
+else
+    echo "Could not locate a Compose file in ${compose_directory}." >&2
+    exit 1
+fi
+
+for required in "${python}" "${docker}" "${repository_root}/scripts/gateway_watchdog.py"; do
     if [[ ! -e ${required} ]]; then
         echo "Required path does not exist: ${required}" >&2
         exit 1
     fi
 done
-
-container_name=${IBKR_GATEWAY_CONTAINER_NAME:-}
-if [[ -z ${container_name} ]]; then
-    mapfile -t gateway_containers < <(
-        "${docker}" ps --all \
-            --filter label=com.docker.compose.project=ibkr-paper \
-            --filter label=com.docker.compose.service=ib-gateway \
-            --format '{{.Names}}'
-    )
-    if [[ ${#gateway_containers[@]} -ne 1 ]]; then
-        echo "Expected exactly one ibkr-paper Gateway container; found ${#gateway_containers[@]}." >&2
-        echo "Start the Compose stack first, or set IBKR_GATEWAY_CONTAINER_NAME." >&2
-        exit 1
-    fi
-    container_name=${gateway_containers[0]}
-fi
-if [[ ! ${container_name} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
-    echo "Invalid Gateway container name: ${container_name}" >&2
-    exit 1
-fi
 
 temporary_directory=$(mktemp -d)
 trap 'rm -rf "${temporary_directory}"' EXIT
@@ -68,7 +58,9 @@ render() {
         -e "s|@REPOSITORY_ROOT@|${repository_root}|g" \
         -e "s|@PYTHON@|${python}|g" \
         -e "s|@DOCKER@|${docker}|g" \
-        -e "s|@CONTAINER_NAME@|${container_name}|g" \
+        -e "s|@COMPOSE_DIRECTORY@|${compose_directory}|g" \
+        -e "s|@COMPOSE_FILE@|${compose_file}|g" \
+        -e "s|@COMPOSE_SERVICE@|${compose_service}|g" \
         "$1" > "$2"
 }
 
@@ -81,9 +73,6 @@ render \
 render \
     "${script_directory}/ibkr-gateway-watchdog.service.in" \
     "${temporary_directory}/ibkr-gateway-watchdog.service"
-render \
-    "${script_directory}/ibkr-gateway-readiness.service.in" \
-    "${temporary_directory}/ibkr-gateway-readiness.service"
 
 chmod 0440 "${temporary_directory}/ibkr-gateway-watchdog.sudoers"
 visudo -cf "${temporary_directory}/ibkr-gateway-watchdog.sudoers"
@@ -97,19 +86,6 @@ install -o root -g root -m 0440 \
 install -o root -g root -m 0644 \
     "${temporary_directory}/ibkr-gateway-watchdog.service" \
     /etc/systemd/system/ibkr-gateway-watchdog.service
-install -o root -g root -m 0644 \
-    "${temporary_directory}/ibkr-gateway-readiness.service" \
-    /etc/systemd/system/ibkr-gateway-readiness.service
-install -o root -g root -m 0644 \
-    "${script_directory}/ibkr-gateway-readiness.timer" \
-    /etc/systemd/system/ibkr-gateway-readiness.timer
-
-install -o root -g "${watchdog_group}" -m 0750 -d \
-    /etc/ibkr-gateway-watchdog
-if [[ ! -e /etc/ibkr-gateway-watchdog/smtp-password ]]; then
-    install -o root -g "${watchdog_group}" -m 0640 /dev/null \
-        /etc/ibkr-gateway-watchdog/smtp-password
-fi
 
 if [[ ! -e /etc/default/ibkr-gateway-watchdog ]]; then
     install -o root -g root -m 0644 \
@@ -119,7 +95,5 @@ fi
 
 systemctl daemon-reload
 systemctl enable ibkr-gateway-watchdog.service
-systemctl enable --now ibkr-gateway-readiness.timer
 systemctl restart ibkr-gateway-watchdog.service
 systemctl --no-pager --full status ibkr-gateway-watchdog.service
-systemctl --no-pager list-timers ibkr-gateway-readiness.timer
