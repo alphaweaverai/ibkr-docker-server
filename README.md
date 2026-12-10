@@ -12,6 +12,7 @@ be open to the internet.
 | File | Purpose |
 |---|---|
 | `compose.yml` | Runs IB Gateway |
+| [USER GUIDE.md](USER%20GUIDE.md) | Sets up and uses Gateway with Docker Desktop on Windows |
 | `.env.example` | Template for the non-secret settings |
 | `connect.py` | Tests the API connection |
 | `quote.py` | Tests real-time market data |
